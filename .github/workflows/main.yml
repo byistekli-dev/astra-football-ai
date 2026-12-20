@@ -1,0 +1,47 @@
+name: ASTRA Live
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/main.yml']
+  schedule:
+    - cron: '7,27,47 * * * *'
+permissions: {}
+concurrency: astra-live
+jobs:
+  check:
+    if: vars.ASTRA_MONITOR != '0' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check live fixtures
+        env:
+          API_KEY: ${{ secrets.API_FOOTBALL_KEY }}
+        shell: python
+        run: |
+          import datetime, json, os, urllib.request
+          key = os.environ['API_KEY'].strip()
+          if not key:
+              raise SystemExit('API_FOOTBALL_KEY missing')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+          url = 'https://v3.football.api-sports.io/fixtures?live=all'
+          try:
+              req = urllib.request.Request(url, headers={'x-apisports-key': key})
+              with urllib.request.build_opener(NoRedirect).open(req, timeout=20) as res:
+                  data = json.load(res)
+          except Exception as err:
+              raise SystemExit('API request failed: ' + str(getattr(err, 'code', 'network or JSON')))
+          if data.get('errors') or not isinstance(data.get('response'), list):
+              raise SystemExit('API rejected query. Check plan, quota and key.')
+          games = data['response']
+          selected = [g for g in games if g['league']['id'] in (203,39,140,78,135,2,3)]
+          for g in selected:
+              if not all(isinstance(g['goals'][s], int) for s in ('home','away')):
+                  raise SystemExit('Incomplete score data')
+          now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
+          msg = f'ASTRA OK | {now} | Live: {len(games)} | Selected leagues: {len(selected)}'
+          print(msg)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as report:
+              print(msg, file=report)
